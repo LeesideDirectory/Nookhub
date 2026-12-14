@@ -6022,35 +6022,87 @@ const PRIORITY_STYLE = {
   low:    { label: "Low",    bg: "#B4E8D822", text: "#5DCAAA", dot: "#5DCAAA" },
 };
 
-const WorkTodoList = ({ items, setItems, placeholder = "Add a task…", showDate = false }) => {
+// The "task day" rolls over at 6am local time, so daily tasks reset each morning at 6.
+const taskDay = () => { const d = new Date(Date.now() - 6 * 3600 * 1000); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+
+const WorkTodoList = ({ items, setItems, placeholder = "Add a task…", showDate = false, allowRecurring = false }) => {
   const [input, setInput]     = useState("");
   const [priority, setPriority] = useState("medium");
   const [dueDate, setDueDate]  = useState("");
-  const [filter, setFilter]    = useState("all");
+  const [recurring, setRecurring] = useState(false);
+  const [showDone, setShowDone] = useState(false);
+  const [dragId, setDragId]   = useState(null);
+  const [overId, setOverId]   = useState(null);
   const PRIORITIES = ["high", "medium", "low"];
+
+  // Reset daily tasks once the 6am boundary has passed. Checked whenever the list changes
+  // (e.g. after the Supabase load) and every minute; only writes when something resets.
+  useEffect(() => {
+    if (!allowRecurring) return;
+    const reset = () => {
+      const day = taskDay();
+      const stale = t => t.recurring && t.done && t.doneDay !== day;
+      if (items.some(stale)) setItems(it => it.map(t => stale(t) ? { ...t, done: false, doneDay: null } : t));
+    };
+    reset();
+    const iv = setInterval(reset, 60000);
+    return () => clearInterval(iv);
+  }, [allowRecurring, items, setItems]);
 
   const add = () => {
     if (!input.trim()) return;
-    setItems(it => [...it, { id: `t${Date.now()}`, text: input.trim(), done: false, priority, dueDate }]);
+    setItems(it => [...it, { id: `t${Date.now()}`, text: input.trim(), done: false, priority, dueDate, recurring: allowRecurring && recurring }]);
     setInput(""); setDueDate("");
   };
-  const toggle   = (id) => setItems(it => it.map(t => t.id === id ? { ...t, done: !t.done } : t));
+  const toggle   = (id) => setItems(it => it.map(t => t.id === id ? { ...t, done: !t.done, doneDay: !t.done ? taskDay() : null } : t));
   const remove   = (id) => setItems(it => it.filter(t => t.id !== id));
   const cyclePri = (id) => setItems(it => it.map(t => t.id === id ? { ...t, priority: PRIORITIES[(PRIORITIES.indexOf(t.priority) + 1) % 3] } : t));
+  const toggleRecurring = (id) => setItems(it => it.map(t => t.id === id ? { ...t, recurring: !t.recurring } : t));
+  const moveBefore = (fromId, toId) => setItems(it => {
+    if (fromId === toId) return it;
+    const from = it.find(t => t.id === fromId);
+    const rest = it.filter(t => t.id !== fromId);
+    const idx = rest.findIndex(t => t.id === toId);
+    rest.splice(idx < 0 ? rest.length : idx, 0, from);
+    return rest;
+  });
 
-  const visible = filter === "all" ? items : filter === "done" ? items.filter(t => t.done) : items.filter(t => !t.done);
-  const byPri = (a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority);
-  const sorted = [...visible].sort((a, b) => a.done !== b.done ? (a.done ? 1 : -1) : byPri(a, b));
+  const active = items.filter(t => !t.done);
+  const completed = items.filter(t => t.done);
+
+  const renderRow = (t) => (
+    <div key={t.id}
+      draggable={!t.done}
+      onDragStart={e => { setDragId(t.id); e.dataTransfer.effectAllowed = "move"; }}
+      onDragOver={e => { if (dragId && !t.done) { e.preventDefault(); setOverId(t.id); } }}
+      onDrop={e => { e.preventDefault(); if (dragId) moveBefore(dragId, t.id); setDragId(null); setOverId(null); }}
+      onDragEnd={() => { setDragId(null); setOverId(null); }}
+      style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "8px 10px", borderRadius: 12, marginBottom: 5, background: t.done ? P.lavenderLight + "88" : P.white, border: `1px solid ${P.lavender}44`, borderTop: overId === t.id && dragId !== t.id ? `2px solid #9B85D8` : `1px solid ${P.lavender}44`, opacity: dragId === t.id ? 0.4 : 1, transition: "all 0.2s" }}>
+      {!t.done && <span title="Drag to reorder" style={{ cursor: "grab", color: P.inkFaint, fontSize: 13, lineHeight: "20px", userSelect: "none", marginRight: -4 }}>⋮⋮</span>}
+      <div onClick={() => toggle(t.id)} style={{ width: 20, height: 20, borderRadius: 6, flexShrink: 0, marginTop: 1, background: t.done ? P.lavender : "transparent", border: `2px solid ${t.done ? P.lavender : P.inkFaint}`, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", transition: "all 0.2s" }}>
+        {t.done && <span style={{ color: P.ink, fontSize: 11, fontWeight: 700 }}>✓</span>}
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ fontFamily: FF_S, fontSize: 13.5, color: t.done ? P.inkFaint : P.ink, textDecoration: t.done ? "line-through" : "none", lineHeight: 1.4 }}>{t.text}</span>
+        {t.dueDate && <div style={{ fontFamily: FF_S, fontSize: 11, color: P.inkFaint, marginTop: 2 }}>📅 {t.dueDate}</div>}
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+        {allowRecurring && (
+          <span onClick={() => toggleRecurring(t.id)} title={t.recurring ? "Repeats daily (resets 6am) — click to make one-off" : "Click to repeat daily"}
+            style={{ background: t.recurring ? "#5DCAAA22" : "transparent", color: t.recurring ? "#3BAA80" : P.inkFaint, borderRadius: 20, padding: "2px 8px", fontFamily: FF_S, fontSize: 10, fontWeight: 600, cursor: "pointer", userSelect: "none", opacity: t.recurring ? 1 : 0.6 }}>
+            ↻{t.recurring ? " Daily" : ""}
+          </span>
+        )}
+        <span onClick={() => cyclePri(t.id)} title="Click to change priority" style={{ background: PRIORITY_STYLE[t.priority].bg, color: PRIORITY_STYLE[t.priority].text, borderRadius: 20, padding: "2px 8px", fontFamily: FF_S, fontSize: 10, fontWeight: 600, cursor: "pointer", userSelect: "none" }}>{PRIORITY_STYLE[t.priority].label}</span>
+        <button onClick={() => remove(t.id)} style={{ background: "none", border: "none", cursor: "pointer", color: P.inkFaint, fontSize: 15, padding: 0 }}>×</button>
+      </div>
+    </div>
+  );
 
   return (
     <div>
-      {/* Filter tabs */}
-      <div style={{ display: "flex", gap: 4, marginBottom: 14 }}>
-        {[["all","All"],["active","Active"],["done","Done"]].map(([v, l]) => (
-          <button key={v} onClick={() => setFilter(v)} style={{ background: filter === v ? P.lavender : P.lavenderLight, border: "none", borderRadius: 20, padding: "4px 12px", cursor: "pointer", fontFamily: FF_S, fontSize: 12, fontWeight: filter === v ? 600 : 400, color: P.ink }}>
-            {l} {v === "all" ? `(${items.length})` : v === "done" ? `(${items.filter(t => t.done).length})` : `(${items.filter(t => !t.done).length})`}
-          </button>
-        ))}
+      <div style={{ display: "flex", marginBottom: 14 }}>
+        <span style={{ fontFamily: FF_S, fontSize: 12, color: P.inkLight }}>{active.length} to do</span>
         <div style={{ flex: 1 }} />
         <span style={{ fontFamily: FF_S, fontSize: 11, color: P.inkFaint, alignSelf: "center" }}>
           {items.filter(t => t.done).length}/{items.length} done
@@ -6064,21 +6116,17 @@ const WorkTodoList = ({ items, setItems, placeholder = "Add a task…", showDate
         </div>
       )}
 
-      {sorted.map(t => (
-        <div key={t.id} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "8px 10px", borderRadius: 12, marginBottom: 5, background: t.done ? P.lavenderLight + "88" : P.white, border: `1px solid ${P.lavender}44`, transition: "all 0.2s" }}>
-          <div onClick={() => toggle(t.id)} style={{ width: 20, height: 20, borderRadius: 6, flexShrink: 0, marginTop: 1, background: t.done ? P.lavender : "transparent", border: `2px solid ${t.done ? P.lavender : P.inkFaint}`, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", transition: "all 0.2s" }}>
-            {t.done && <span style={{ color: P.ink, fontSize: 11, fontWeight: 700 }}>✓</span>}
-          </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <span style={{ fontFamily: FF_S, fontSize: 13.5, color: t.done ? P.inkFaint : P.ink, textDecoration: t.done ? "line-through" : "none", lineHeight: 1.4 }}>{t.text}</span>
-            {t.dueDate && <div style={{ fontFamily: FF_S, fontSize: 11, color: P.inkFaint, marginTop: 2 }}>📅 {t.dueDate}</div>}
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
-            <span onClick={() => cyclePri(t.id)} title="Click to change priority" style={{ background: PRIORITY_STYLE[t.priority].bg, color: PRIORITY_STYLE[t.priority].text, borderRadius: 20, padding: "2px 8px", fontFamily: FF_S, fontSize: 10, fontWeight: 600, cursor: "pointer", userSelect: "none" }}>{PRIORITY_STYLE[t.priority].label}</span>
-            <button onClick={() => remove(t.id)} style={{ background: "none", border: "none", cursor: "pointer", color: P.inkFaint, fontSize: 15, padding: 0 }}>×</button>
-          </div>
+      {active.map(renderRow)}
+      {active.length === 0 && <div style={{ fontFamily: FF_S, fontSize: 13, color: P.inkFaint, padding: "6px 2px" }}>All clear ✨</div>}
+
+      {completed.length > 0 && (
+        <div style={{ marginTop: 10 }}>
+          <button onClick={() => setShowDone(v => !v)} style={{ background: "none", border: "none", cursor: "pointer", padding: "4px 2px", fontFamily: FF_S, fontSize: 12, fontWeight: 600, color: P.inkLight }}>
+            {showDone ? "▾ Hide" : "▸ Show"} completed ({completed.length})
+          </button>
+          {showDone && <div style={{ marginTop: 6 }}>{completed.map(renderRow)}</div>}
         </div>
-      ))}
+      )}
 
       {/* Add row */}
       <div style={{ display: "flex", gap: 6, marginTop: 12, flexWrap: "wrap" }}>
@@ -6090,6 +6138,9 @@ const WorkTodoList = ({ items, setItems, placeholder = "Add a task…", showDate
             <button key={p} onClick={() => setPriority(p)} style={{ background: priority === p ? PRIORITY_STYLE[p].dot : P.lavenderLight, color: priority === p ? "#fff" : P.inkLight, border: "none", borderRadius: 8, padding: "6px 10px", cursor: "pointer", fontSize: 11, fontWeight: 600 }}>{PRIORITY_STYLE[p].label}</button>
           ))}
         </div>
+        {allowRecurring && (
+          <button onClick={() => setRecurring(r => !r)} title="Repeat every day, resets at 6am" style={{ background: recurring ? "#5DCAAA" : P.lavenderLight, color: recurring ? "#fff" : P.inkLight, border: "none", borderRadius: 8, padding: "6px 10px", cursor: "pointer", fontSize: 11, fontWeight: 600 }}>↻ Daily</button>
+        )}
         <button onClick={add} style={{ background: P.lavender, color: P.ink, border: "none", borderRadius: 10, padding: "6px 16px", cursor: "pointer", fontFamily: FF_S, fontSize: 13, fontWeight: 600 }}>+</button>
       </div>
     </div>
@@ -6436,7 +6487,7 @@ const WorkTodos = ({ masterTodos, setMasterTodos, dailyTodos, setDailyTodos, cus
             <h3 style={{ fontFamily: FF_D, fontSize: 18, color: P.ink, margin: 0, fontWeight: 400 }}>☀ Today</h3>
             <span style={{ fontFamily: FF_S, fontSize: 11, color: P.inkFaint }}>{new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" })}</span>
           </div>
-          <WorkTodoList items={dailyTodos} setItems={setDailyTodos} placeholder="Add for today…" />
+          <WorkTodoList items={dailyTodos} setItems={setDailyTodos} placeholder="Add for today…" allowRecurring />
         </div>
         {/* Custom lists */}
         {(customLists || []).map(list => (
