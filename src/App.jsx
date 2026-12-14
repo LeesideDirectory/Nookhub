@@ -6067,7 +6067,8 @@ const WorkTodoList = ({ items, setItems, placeholder = "Add a task…", showDate
     return rest;
   });
 
-  const active = items.filter(t => !t.done);
+  // Daily repeating tasks sit at the top; manual (drag) order is kept within each group.
+  const active = items.filter(t => !t.done).sort((a, b) => (b.recurring ? 1 : 0) - (a.recurring ? 1 : 0));
   const completed = items.filter(t => t.done);
 
   const renderRow = (t) => (
